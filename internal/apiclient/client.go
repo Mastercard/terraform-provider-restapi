@@ -274,6 +274,9 @@ func (client *APIClient) String() string {
 }
 
 // SendRequest is a helper function that handles sending/receiving and handling of HTTP data in and out.
+// redactBodiesKey marks a request whose body holds write-only data: debug dumps then show headers only.
+type redactBodiesKey struct{}
+
 func (client *APIClient) SendRequest(ctx context.Context, method string, path string, data string, forceDebug bool) (string, int, error) {
 	fullURI := client.uri + path
 	var req *retryablehttp.Request
@@ -323,7 +326,7 @@ func (client *APIClient) SendRequest(ctx context.Context, method string, path st
 
 	if client.debug || forceDebug {
 		fmt.Fprintln(os.Stderr, "----- HTTP Request -----")
-		if dump, err := httputil.DumpRequest(req.Request, true); err == nil {
+		if dump, err := httputil.DumpRequest(req.Request, ctx.Value(redactBodiesKey{}) == nil); err == nil {
 			fmt.Fprintln(os.Stderr, string(dump))
 		}
 	}
@@ -340,7 +343,7 @@ func (client *APIClient) SendRequest(ctx context.Context, method string, path st
 
 	if client.debug || forceDebug {
 		fmt.Fprintln(os.Stderr, "----- HTTP Response -----")
-		if dump, err := httputil.DumpResponse(resp, true); err == nil {
+		if dump, err := httputil.DumpResponse(resp, ctx.Value(redactBodiesKey{}) == nil); err == nil {
 			fmt.Fprintln(os.Stderr, string(dump))
 		}
 	}

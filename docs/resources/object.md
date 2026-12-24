@@ -83,8 +83,12 @@ resource "restapi_object" "clean_response" {
 
 ### Optional
 
+> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
+
 - `create_method` (String) Defaults to `create_method` set on the provider. Allows per-resource override of `create_method` (see `create_method` provider config documentation)
 - `create_path` (String) Defaults to `path`. The API path that represents where to CREATE (POST) objects of this type on the API server. The string `{id}` will be replaced with the terraform ID of the object if the data contains the `id_attribute`.
+- `data_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Valid JSON object merged (RFC 7386) into `data`, or into `update_data` when set, on every create and update request. Write-only: never stored in the plan or state, and its keys are removed from `data`, `api_data`, `api_response` and `create_response` if the server returns them. Requires Terraform 1.11 or later. Use it for secrets, and bump `data_wo_version` to send a new value. `debug` dumps omit request and response bodies while it is set.
+- `data_wo_version` (Number) Change it to send `data_wo` again: `data_wo` is not stored, so a change to it alone is not detected.
 - `debug` (Boolean) Whether to emit the HTTP request and response to STDERR while working with the API object on the server.
 - `destroy_data` (String) Valid JSON object to pass during to destroy requests.
 - `destroy_method` (String) Defaults to `destroy_method` set on the provider. Allows per-resource override of `destroy_method` (see `destroy_method` provider config documentation)

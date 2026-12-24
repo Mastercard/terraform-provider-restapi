@@ -64,6 +64,8 @@ type APIObject struct {
 	apiData     map[string]interface{} // Data from the most recent read operation of the API object, as massaged to a map
 	apiResponse string                 // Raw API response from most recent read operation
 	searchPatch jsonpatch.Patch        // Pre-compiled JSON Patch for search_patch transformation
+	dataWO      []byte                 // Write-only JSON merged into create and update requests, never kept in api_data or api_response
+	dataWOKeys  map[string]interface{} // Shape of the write-only JSON, used to strip those keys from responses
 }
 
 // NewAPIObject makes an APIobject to manage a RESTful object in an API
@@ -246,7 +248,6 @@ func (obj *APIObject) SetDataFromMap(d map[string]interface{}) error {
 // the api_object is updated with data that has come back from the API
 func (obj *APIObject) updateInternalState(state string) error {
 	ctx := context.Background()
-	tflog.Debug(ctx, "Updating API object state to '%s'\n", map[string]interface{}{"state": state})
 
 	obj.mux.Lock()
 	defer obj.mux.Unlock()
@@ -255,6 +256,16 @@ func (obj *APIObject) updateInternalState(state string) error {
 	if err != nil {
 		return err
 	}
+
+	if obj.dataWOKeys != nil {
+		removeKeys(obj.apiData, obj.dataWOKeys, obj.data)
+		stripped, err := json.Marshal(obj.apiData)
+		if err != nil {
+			return err
+		}
+		state = string(stripped)
+	}
+	tflog.Debug(ctx, "Updating API object state to '%s'\n", map[string]interface{}{"state": state})
 
 	obj.apiResponse = state
 
@@ -295,8 +306,12 @@ func (obj *APIObject) CreateObject(ctx context.Context) error {
 	}
 
 	obj.mux.RLock()
-	b, _ := json.Marshal(obj.data)
+	b, err := obj.withDataWO(obj.data)
 	obj.mux.RUnlock()
+	if err != nil {
+		return err
+	}
+	ctx = obj.redactBodies(ctx)
 
 	postPath := obj.createPath
 	if obj.queryString != "" {
@@ -431,15 +446,18 @@ func (obj *APIObject) UpdateObject(ctx context.Context) error {
 	// If update_data is configured, use it for the update payload.
 	// Otherwise, use the full managed data. This allows for partial updates.
 	obj.mux.RLock()
+	payload := obj.data
 	if obj.updateData != nil {
-		updateData, _ := json.Marshal(obj.updateData)
-		send = string(updateData)
-		tflog.Debug(ctx, "Using update data", map[string]interface{}{"update_data": send})
-	} else {
-		b, _ := json.Marshal(obj.data)
-		send = string(b)
+		payload = obj.updateData
+		tflog.Debug(ctx, "Using update data", map[string]interface{}{"update_data": obj.updateData})
 	}
+	b, err := obj.withDataWO(payload)
 	obj.mux.RUnlock()
+	if err != nil {
+		return err
+	}
+	send = string(b)
+	ctx = obj.redactBodies(ctx)
 
 	putPath := obj.updatePath
 	if obj.queryString != "" {
@@ -584,6 +602,79 @@ func (obj *APIObject) FindObject(ctx context.Context, queryString string, search
 	}
 
 	return objFound, nil
+}
+
+// SetDataWO sets the write-only JSON merged into create and update requests; its keys are stripped from responses.
+func (obj *APIObject) SetDataWO(dataWO string) error {
+	if dataWO == "" {
+		return nil
+	}
+	var keys map[string]interface{}
+	if err := json.Unmarshal([]byte(dataWO), &keys); err != nil {
+		return fmt.Errorf("error parsing data_wo provided: %v", err)
+	}
+	obj.dataWO = []byte(dataWO)
+	obj.dataWOKeys = keyShape(keys)
+	return nil
+}
+
+// SetDataWOKeys sets the keys stripped from responses when the write-only values are not available, such as on read.
+func (obj *APIObject) SetDataWOKeys(keys map[string]interface{}) {
+	obj.dataWOKeys = keys
+}
+
+// GetDataWOKeys returns the shape of the write-only JSON: its keys, with every leaf value set to nil.
+func (obj *APIObject) GetDataWOKeys() map[string]interface{} {
+	return obj.dataWOKeys
+}
+
+// keyShape copies m with every leaf value set to nil, so it can be stored without the values.
+func keyShape(m map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		if sub, ok := v.(map[string]interface{}); ok {
+			out[k] = keyShape(sub)
+		} else {
+			out[k] = nil
+		}
+	}
+	return out
+}
+
+// withDataWO marshals payload with the write-only JSON merged in (RFC 7386), without changing payload.
+func (obj *APIObject) withDataWO(payload map[string]interface{}) ([]byte, error) {
+	b, err := json.Marshal(payload)
+	if err != nil || obj.dataWO == nil {
+		return b, err
+	}
+	return jsonpatch.MergePatch(b, obj.dataWO)
+}
+
+// redactBodies keeps request and response bodies out of the debug dumps while write-only data is sent.
+func (obj *APIObject) redactBodies(ctx context.Context) context.Context {
+	if obj.dataWO == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, redactBodiesKey{}, true)
+}
+
+// removeKeys deletes from doc every key present in keys, descending into objects present in both.
+// An object emptied this way is deleted too, unless data (the matching part of data) has it.
+func removeKeys(doc, keys, data map[string]interface{}) {
+	for k, v := range keys {
+		sub, isObj := v.(map[string]interface{})
+		docSub, docIsObj := doc[k].(map[string]interface{})
+		if !isObj || !docIsObj {
+			delete(doc, k)
+			continue
+		}
+		dataSub, inData := data[k].(map[string]interface{})
+		before := len(docSub)
+		removeKeys(docSub, sub, dataSub)
+		if before > 0 && len(docSub) == 0 && !inData {
+			delete(doc, k)
+		}
+	}
 }
 
 // GetApiData returns a copy of the api_data map from the APIObject

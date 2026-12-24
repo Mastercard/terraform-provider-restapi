@@ -51,6 +51,8 @@ type RestAPIObjectResourceModel struct {
 	IgnoreChangesTo        types.List           `tfsdk:"ignore_changes_to"`
 	IgnoreAllServerChanges types.Bool           `tfsdk:"ignore_all_server_changes"`
 	IgnoreServerAdditions  types.Bool           `tfsdk:"ignore_server_additions"`
+	DataWO                 jsontypes.Normalized `tfsdk:"data_wo"`
+	DataWOVersion          types.Int64          `tfsdk:"data_wo_version"`
 
 	ID             types.String `tfsdk:"id"`
 	APIData        types.Map    `tfsdk:"api_data"`
@@ -132,6 +134,17 @@ func (r *RestAPIObjectResource) Schema(ctx context.Context, req resource.SchemaR
 				Required:    true,
 				Sensitive:   isDataSensitive,
 				CustomType:  jsontypes.NormalizedType{},
+			},
+			"data_wo": schema.StringAttribute{
+				Description: "Valid JSON object merged (RFC 7386) into `data`, or into `update_data` when set, on every create and update request. Write-only: never stored in the plan or state, and its keys are removed from `data`, `api_data`, `api_response` and `create_response` if the server returns them. Requires Terraform 1.11 or later. Use it for secrets, and bump `data_wo_version` to send a new value. `debug` dumps omit request and response bodies while it is set.",
+				Optional:    true,
+				Sensitive:   true,
+				WriteOnly:   true,
+				CustomType:  jsontypes.NormalizedType{},
+			},
+			"data_wo_version": schema.Int64Attribute{
+				Description: "Change it to send `data_wo` again: `data_wo` is not stored, so a change to it alone is not detected.",
+				Optional:    true,
 			},
 			"debug": schema.BoolAttribute{
 				Description: "Whether to emit the HTTP request and response to STDERR while working with the API object on the server.",
@@ -284,17 +297,23 @@ func (r *RestAPIObjectResource) Create(ctx context.Context, req resource.CreateR
 		return
 	}
 
+	ctx, secrets := setDataWO(ctx, req.Config, obj, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	err = obj.CreateObject(ctx)
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Creating API Object",
-			fmt.Sprintf("Could not create API object: %s", err.Error()),
+			fmt.Sprintf("Could not create API object: %s", redact(err.Error(), secrets)),
 		)
 		return
 	}
 
 	setResourceModelData(ctx, obj, &plan, &resp.Diagnostics)
 	plan.CreateResponse = types.StringValue(obj.GetApiResponse())
+	resp.Diagnostics.Append(setDataWOKeys(ctx, resp.Private, obj)...)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
@@ -331,6 +350,11 @@ func (r *RestAPIObjectResource) Read(ctx context.Context, req resource.ReadReque
 			)
 			return
 		}
+	}
+
+	resp.Diagnostics.Append(getDataWOKeys(ctx, req.Private, obj)...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 
 	err = obj.ReadObject(ctx)
@@ -535,12 +559,19 @@ func (r *RestAPIObjectResource) Update(ctx context.Context, req resource.UpdateR
 		return
 	}
 
+	ctx, secrets := setDataWO(ctx, req.Config, obj, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	err = obj.UpdateObject(ctx)
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Updating API Object",
-			fmt.Sprintf("Could not update API object: %s", err.Error()),
+			fmt.Sprintf("Could not update API object: %s", redact(err.Error(), secrets)),
 		)
+		// Keep the previous version so the next apply sends data_wo again.
+		plan.DataWOVersion = state.DataWOVersion
 
 		// Read the current state from the server to get actual values after failed update
 		readErr := obj.ReadObject(ctx)
@@ -557,6 +588,9 @@ func (r *RestAPIObjectResource) Update(ctx context.Context, req resource.UpdateR
 
 	setResourceModelData(ctx, obj, &plan, &resp.Diagnostics)
 	plan.CreateResponse = state.CreateResponse
+	if err == nil {
+		resp.Diagnostics.Append(setDataWOKeys(ctx, resp.Private, obj)...)
+	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
