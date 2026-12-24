@@ -102,8 +102,21 @@ func TestAccRestApiObject_DataWO(t *testing.T) {
 				),
 			},
 			{
+				// An update without a version change does not send data_wo; the fake server replaces the object.
+				Config: dataWOConfig(uri, `{"id":"1234","name":"db2","auth":{"user":"monitor"}}`, `{"auth":{"password":"unsent"}}`, 2, ""),
+				Check: resource.ComposeTestCheckFunc(
+					checkServerValue(objects, "1234", "name", "db2"),
+					func(_ *terraform.State) error {
+						if auth, _ := objects["1234"]["auth"].(map[string]interface{}); auth["password"] != nil {
+							return fmt.Errorf("data_wo was sent without a version change: %v", auth)
+						}
+						return nil
+					},
+				),
+			},
+			{
 				// An object that only data_wo fills is removed with its keys, so data does not drift.
-				Config: dataWOConfig(uri, `{"id":"1234","name":"db"}`, `{"creds":{"password":"fourth-secret"}}`, 4, ""),
+				Config: dataWOConfig(uri, `{"id":"1234","name":"db"}`, `{"creds":{"password":"fourth-secret"}}`, 3, ""),
 				Check: resource.ComposeTestCheckFunc(
 					checkServerValue(objects, "1234", "creds.password", "fourth-secret"),
 					resource.TestCheckNoResourceAttr("restapi_object.Foo", "api_data.creds"),
@@ -113,7 +126,7 @@ func TestAccRestApiObject_DataWO(t *testing.T) {
 			{
 				// update_data is the update payload, so data_wo is merged into it.
 				// The server now differs from data, which restapi reports as drift with or without data_wo.
-				Config: dataWOConfig(uri, data, `{"auth":{"password":"third-secret"}}`, 3,
+				Config: dataWOConfig(uri, data, `{"auth":{"password":"third-secret"}}`, 4,
 					`update_data = jsonencode({ id = "1234", name = "db-renamed" })`),
 				ExpectNonEmptyPlan: true,
 				Check: resource.ComposeTestCheckFunc(

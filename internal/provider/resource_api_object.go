@@ -136,14 +136,14 @@ func (r *RestAPIObjectResource) Schema(ctx context.Context, req resource.SchemaR
 				CustomType:  jsontypes.NormalizedType{},
 			},
 			"data_wo": schema.StringAttribute{
-				Description: "Valid JSON object merged (RFC 7386) into `data`, or into `update_data` when set, on every create and update request. Write-only: never stored in the plan or state, and its keys are removed from `data`, `api_data`, `api_response` and `create_response` if the server returns them. Requires Terraform 1.11 or later. Use it for secrets, and bump `data_wo_version` to send a new value. `debug` dumps omit request and response bodies while it is set.",
+				Description: "Valid JSON object merged (RFC 7386) into `data` on create, and into `update_data` (or `data`) on an update that changes `data_wo_version`. Other updates do not send it. Write-only: never stored in the plan or state, and its keys are removed from `data`, `api_data`, `api_response` and `create_response` if the server returns them. Requires Terraform 1.11 or later. Use it for secrets, and bump `data_wo_version` to send a new value. `debug` dumps omit request and response bodies while it is set.",
 				Optional:    true,
 				Sensitive:   true,
 				WriteOnly:   true,
 				CustomType:  jsontypes.NormalizedType{},
 			},
 			"data_wo_version": schema.Int64Attribute{
-				Description: "Change it to send `data_wo` again: `data_wo` is not stored, so a change to it alone is not detected.",
+				Description: "Change it to send `data_wo` on the next update: `data_wo` is not stored, so a change to it alone is not detected. Set it when adding `data_wo` to an existing resource.",
 				Optional:    true,
 			},
 			"debug": schema.BoolAttribute{
@@ -559,7 +559,12 @@ func (r *RestAPIObjectResource) Update(ctx context.Context, req resource.UpdateR
 		return
 	}
 
-	ctx, secrets := setDataWO(ctx, req.Config, obj, &resp.Diagnostics)
+	var secrets []string
+	if plan.DataWOVersion.Equal(state.DataWOVersion) {
+		resp.Diagnostics.Append(getDataWOKeys(ctx, req.Private, obj)...)
+	} else {
+		ctx, secrets = setDataWO(ctx, req.Config, obj, &resp.Diagnostics)
+	}
 	if resp.Diagnostics.HasError() {
 		return
 	}
