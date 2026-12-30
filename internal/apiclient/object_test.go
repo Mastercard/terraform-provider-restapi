@@ -653,3 +653,16 @@ func TestSetDataFromFound(t *testing.T) {
 	err = obj2.SetDataFromMap(emptyData)
 	assert.Error(t, err, "SetDataFromMap should return error when ID cannot be extracted")
 }
+
+func TestUpdateInternalStateUnwrapsSingleElementArray(t *testing.T) {
+	obj := &APIObject{apiClient: &APIClient{}, IDAttribute: "deployment", data: map[string]interface{}{}}
+
+	err := obj.updateInternalState(`[{"deployment":"ss1","tags":["a"]}]`)
+	require.NoError(t, err)
+	assert.Equal(t, "ss1", obj.ID)
+	assert.Equal(t, "ss1", obj.apiData["deployment"])
+
+	obj = &APIObject{apiClient: &APIClient{}, IDAttribute: "deployment", data: map[string]interface{}{}}
+	err = obj.updateInternalState(`[{"deployment":"ss1"},{"deployment":"ss2"}]`)
+	assert.Error(t, err)
+}
