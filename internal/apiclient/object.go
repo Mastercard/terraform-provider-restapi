@@ -253,7 +253,13 @@ func (obj *APIObject) updateInternalState(state string) error {
 
 	err := json.Unmarshal([]byte(state), &obj.apiData)
 	if err != nil {
-		return err
+		// Some APIs wrap a single object in an array
+		var wrapped []map[string]interface{}
+		if json.Unmarshal([]byte(state), &wrapped) != nil || len(wrapped) != 1 {
+			return err
+		}
+		obj.apiData = wrapped[0]
+		err = nil
 	}
 
 	obj.apiResponse = state
